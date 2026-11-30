@@ -36,6 +36,8 @@ type Config struct {
 	NamecoinRPCTimeout    int    `default:"1500" usage:"Timeout (in milliseconds) for Namecoin RPC requests"`
 	CacheMaxEntries       int    `default:"100" usage:"Maximum name cache entries"`
 	OnlyOnion             bool   `default:"false" usage:"Only return onion services?"`
+	OnlyI2P               bool   `default:"false" usage:"Only return I2P services?"`
+	I2PExit               bool   `default:"false" usage:"Support I2P with (onion/IP exit)?"`
 }
 
 var ncdnsVersion string
@@ -135,6 +137,7 @@ const (
 type prop279ResponseWriter struct {
 	queryID    int
 	parseOnion bool
+	parseI2P bool
 	result     *prop279Status
 }
 
@@ -174,6 +177,27 @@ func (rw *prop279ResponseWriter) WriteMsg(res *dns.Msg) error {
 
 					*rw.result = StatusSuccess
 					fmt.Printf("RESOLVED %d %d %s\n", rw.queryID, *rw.result, onion)
+
+					return nil
+				}
+			}
+		} else if rw.parseI2P {
+			for _, answer := range res.Answer {
+				answerTXT, ok := answer.(*dns.TXT)
+				if ok {
+					b32 := answerTXT.Txt[0]
+
+					_, isDomainName := dns.IsDomainName(b32)
+					if !isDomainName {
+						continue
+					}
+
+					if !strings.HasSuffix(b32, ".b32.i2p") {
+						continue
+					}
+
+					*rw.result = StatusSuccess
+					fmt.Printf("RESOLVED %d %d %s\n", rw.queryID, *rw.result, b32)
 
 					return nil
 				}
@@ -246,11 +270,11 @@ func (rw *prop279ResponseWriter) TsigTimersOnly(t bool) {
 func (rw *prop279ResponseWriter) Hijack() {
 }
 
-func (s *Server) doResolve(queryID int, qname string, qtype uint16, parseOnion bool, streamID string) prop279Status {
+func (s *Server) doResolve(queryID int, qname string, qtype uint16, parseOnion, parseI2P bool, streamID string) prop279Status {
 	var result prop279Status
 
 	reqMsg := createReqMsg(qname, qtype, streamID)
-	responseWriter := &prop279ResponseWriter{queryID: queryID, parseOnion: parseOnion, result: &result}
+	responseWriter := &prop279ResponseWriter{queryID: queryID, parseOnion: parseOnion, parseI2P: parseI2P, result: &result}
 	s.engine.ServeDNS(responseWriter, reqMsg)
 
 	return result
@@ -274,11 +298,19 @@ func runResolveCommand(args []string, cfg *Config, s *Server) {
 
 	name := args[1]
 	originalName := name
-	onlyOnion := cfg.OnlyOnion
+	onlyDarknet := cfg.OnlyOnion || cfg.OnlyI2P
+	allowIP := !onlyDarknet
+	allowOnion := cfg.OnlyOnion || cfg.I2PExit
+	allowI2P := cfg.OnlyI2P || cfg.I2PExit
 
 	if strings.HasSuffix(name, ".onion") {
 		name = strings.TrimSuffix(name, ".onion")
-		onlyOnion = true
+		allowIP = false
+		allowI2P = false
+	} else if strings.HasSuffix(name, ".i2p") {
+		name = strings.TrimSuffix(name, ".i2p")
+		allowIP = false
+		allowOnion = false
 	}
 
 	streamID := ""
@@ -292,21 +324,36 @@ func runResolveCommand(args []string, cfg *Config, s *Server) {
 
 	result := StatusNxDomain
 
-	if result == StatusNxDomain {
-		result = s.doResolve(queryID, "_tor."+name, dns.TypeTXT, true, streamID)
+	// If I2P and onion are both allowed, that means we're on an I2P exit.
+	// Prefer I2P over onion in this scenario, as I2P is probably faster
+	// and probably has less attack surface than combining I2P with Tor.
+	if allowI2P {
+		if result == StatusNxDomain {
+			result = s.doResolve(queryID, "_i2p."+name, dns.TypeTXT, false, true, streamID)
+		}
 	}
 
-	if !onlyOnion {
+	if allowOnion {
 		if result == StatusNxDomain {
-			result = s.doResolve(queryID, name, dns.TypeA, false, streamID)
+			result = s.doResolve(queryID, "_tor."+name, dns.TypeTXT, true, false, streamID)
+		}
+	}
+
+	if allowIP {
+		// Prefer IPv4 over IPv6 to match Tor's behavior.
+		// Tor prefers IPv4 because they believe the current IPv6
+		// network topology has larger choke points and is therefore
+		// cheaper to wiretap.
+		if result == StatusNxDomain {
+			result = s.doResolve(queryID, name, dns.TypeA, false, false, streamID)
 		}
 
 		if result == StatusNxDomain {
-			result = s.doResolve(queryID, name, dns.TypeAAAA, false, streamID)
+			result = s.doResolve(queryID, name, dns.TypeAAAA, false, false, streamID)
 		}
 
 		if result == StatusNxDomain {
-			result = s.doResolve(queryID, name, dns.TypeCNAME, false, streamID)
+			result = s.doResolve(queryID, name, dns.TypeCNAME, false, false, streamID)
 		}
 	}
 
@@ -357,6 +404,21 @@ func main() {
 		ProgramName: "ncprop279",
 	}
 	config.ParseFatal(cfg)
+
+	exclusiveCount := 0
+	if cfg.OnlyOnion {
+		exclusiveCount++
+	}
+	if cfg.OnlyI2P {
+		exclusiveCount++
+	}
+	if cfg.I2PExit {
+		exclusiveCount++
+	}
+	if exclusiveCount > 1 {
+		fmt.Fprintf(os.Stderr, "OnlyOnion, OnlyI2P, and I2PExit are mutually exclusive\n")
+		os.Exit(3)
+	}
 
 	// Avoid verbose logging that might leak private data
 	// (Copied from dexlogconfig)
