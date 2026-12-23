@@ -137,8 +137,19 @@ const (
 type prop279ResponseWriter struct {
 	queryID    int
 	parseOnion bool
-	parseI2P bool
+	parseI2P   bool
 	result     *prop279Status
+}
+
+// prop279TLSResponseWriter discards DNS answers from the auxiliary TLSA
+// lookup. Prop279 has no way to pass TLSA records to its client, but ncdns
+// still needs to process them so its supported certificate-store hooks run.
+type prop279TLSResponseWriter struct {
+	prop279ResponseWriter
+}
+
+func (rw *prop279TLSResponseWriter) WriteMsg(res *dns.Msg) error {
+	return nil
 }
 
 func (rw *prop279ResponseWriter) LocalAddr() net.Addr {
@@ -280,6 +291,12 @@ func (s *Server) doResolve(queryID int, qname string, qtype uint16, parseOnion, 
 	return result
 }
 
+func (s *Server) processTLS(qname string, streamID string) {
+	reqMsg := createReqMsg(qname, dns.TypeTLSA, streamID)
+	responseWriter := &prop279TLSResponseWriter{}
+	s.engine.ServeDNS(responseWriter, reqMsg)
+}
+
 func runResolveCommand(args []string, cfg *Config, s *Server) {
 	if len(args) < 2 {
 		fmt.Fprintf(os.Stderr, "Not enough arguments to RESOLVE command.\n")
@@ -321,6 +338,11 @@ func runResolveCommand(args []string, cfg *Config, s *Server) {
 	if streamID == "" {
 		fmt.Fprintf(os.Stderr, "WARNING: Missing stream isolation ID from Prop279 client; stream isolation won't work properly.  Maybe your Prop279 client is outdated?\n")
 	}
+
+	// A successful _tor or _i2p lookup otherwise skips the original hostname's
+	// address lookup and with it ncdns's TLS processing. Query TLSA explicitly
+	// for every resolution so darknet and IP results have the same TLS hooks.
+	s.processTLS(name, streamID)
 
 	result := StatusNxDomain
 
