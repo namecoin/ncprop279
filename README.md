@@ -23,6 +23,28 @@ mentioned above:
 
     "bit.onion": ['/path/to/ncprop279', '-conf=/path/to/ncprop279.conf']
 
+For I2P-only resolution, use `-ncprop279.onlyi2p=true`. For an I2P exit
+that should prefer I2P but allow onion or IP fallback, use
+`-ncprop279.i2pexit=true` instead. These boolean options require an explicit
+value, and `onlyi2p`, `onlyonion`, and `i2pexit` are mutually exclusive.
+
+## TLS Notes
+
+Prop279 returns an address; it does not perform a TLS handshake, validate a
+certificate, or pass TLSA records to the application. ncprop279 makes an
+auxiliary TLSA query for the original .bit hostname so that ncdns's supported
+certificate-store hooks also run when an `_i2p` or `_tor` lookup succeeds
+without an A/AAAA lookup. Other DANE/TLSA forms, including public-key-only
+pins, require TLSA-aware Namecoin TLS support in the client.
+
+The original .bit name still needs an applicable TLS record. In particular, a
+TLS record under a wildcard subdomain does not cover the zone apex.
+
+Keep the original .bit hostname in the URL, HTTP `Host`, and TLS SNI. An I2P
+`.b32.i2p` address is a routing destination, not a replacement hostname for
+certificate validation. A certificate valid only for `example.bit` does not
+match an `example.b32.i2p` URL.
+
 ## Security Notes
 
 * `ncprop279` hasn't been carefully checked for proxy leaks.

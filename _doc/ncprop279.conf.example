@@ -31,3 +31,12 @@
 ### onion services but will fall back to A/AAAA/CNAME resolution for .bit
 ### domains.
 #onlyonion="true"
+
+### Disable A/AAAA/CNAME/onion resolution and return only the I2P destination
+### from the _i2p TXT record. Boolean values must be explicit.
+#onlyi2p="true"
+
+### Prefer the _i2p TXT record, but allow onion or IP fallback. This is
+### intended for an I2P exit. onlyonion, onlyi2p, and i2pexit are mutually
+### exclusive.
+#i2pexit="true"
